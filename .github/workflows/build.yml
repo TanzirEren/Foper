@@ -21,25 +21,32 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      # Ubuntu 26.04 runner has NO Android SDK pre-installed — set it up from scratch
+      # Keep downloaded dependencies between runs (also avoids Maven Central rate limits)
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle', 'gradle.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      # The runner image has no Android SDK, so install it from Google.
       - name: Install Android SDK
         run: |
           export ANDROID_HOME=$HOME/android-sdk
           mkdir -p $ANDROID_HOME/cmdline-tools
 
-          # Download Android command-line tools
-          curl -fsSL \
+          curl -fsSL --retry 5 --retry-delay 5 \
             "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" \
             -o /tmp/cmdline-tools.zip
 
           unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-tools-extract
-
-          # Must be placed at cmdline-tools/latest/
           mv /tmp/cmdline-tools-extract/cmdline-tools $ANDROID_HOME/cmdline-tools/latest
 
-          # Export SDK paths
-          echo "ANDROID_HOME=$ANDROID_HOME"            >> $GITHUB_ENV
-          echo "ANDROID_SDK_ROOT=$ANDROID_HOME"        >> $GITHUB_ENV
+          echo "ANDROID_HOME=$ANDROID_HOME"             >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME"         >> $GITHUB_ENV
           echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> $GITHUB_PATH
           echo "$ANDROID_HOME/platform-tools"           >> $GITHUB_PATH
 
@@ -49,59 +56,60 @@ jobs:
       - name: Install Android SDK packages
         run: sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools"
 
-      # Install Gradle directly — avoids the broken gradle-wrapper.jar problem entirely.
-      # The gradlew script needs gradle-wrapper.jar which is NOT inside the -bin zip.
-      # Easiest fix: install Gradle via SDKMAN or just unzip and add to PATH.
       - name: Install Gradle 8.3
         run: |
-          curl -fsSL "https://services.gradle.org/distributions/gradle-8.3-bin.zip" \
+          curl -fsSL --retry 5 --retry-delay 5 \
+            "https://services.gradle.org/distributions/gradle-8.3-bin.zip" \
             -o /tmp/gradle.zip
           unzip -q /tmp/gradle.zip -d /tmp/gradle_install
           GRADLE_HOME=$(ls -d /tmp/gradle_install/gradle-*)
-          echo "GRADLE_HOME=$GRADLE_HOME" >> $GITHUB_ENV
-          echo "$GRADLE_HOME/bin"         >> $GITHUB_PATH
-          # Verify
-          $GRADLE_HOME/bin/gradle --version
+          echo "$GRADLE_HOME/bin" >> $GITHUB_PATH
 
+      # Retry the build: if a download is rate limited (HTTP 429) the next attempt
+      # continues from what is already cached.
       - name: Build APK
         run: |
-          # Use system gradle directly — no gradlew / wrapper jar needed
-          gradle assembleRelease assembleDebug --no-daemon --stacktrace
-        env:
-          ANDROID_HOME: ${{ env.ANDROID_HOME }}
+          for attempt in 1 2 3 4; do
+            echo "=== Build attempt $attempt ==="
+            if gradle assembleDebug assembleRelease --no-daemon --stacktrace; then
+              exit 0
+            fi
+            echo "Build failed, waiting before retry..."
+            sleep $((attempt * 30))
+          done
+          echo "Build failed after 4 attempts"
+          exit 1
 
       - name: Upload Release APK
         uses: actions/upload-artifact@v4
         with:
           name: Foper-release-apk
-          path: app/build/outputs/apk/release/app-release*.apk
+          path: app/build/outputs/apk/release/*.apk
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
           name: Foper-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: app/build/outputs/apk/debug/*.apk
 
       - name: Extract classes.dex
         run: |
-          mkdir -p /tmp/dex_output
-          APK=$(ls app/build/outputs/apk/release/app-release*.apk 2>/dev/null | head -1)
+          mkdir -p dex_output
+          APK=$(ls app/build/outputs/apk/release/*.apk 2>/dev/null | head -1)
           if [ -z "$APK" ]; then
-            APK=$(ls app/build/outputs/apk/debug/app-debug.apk 2>/dev/null | head -1)
+            APK=$(ls app/build/outputs/apk/debug/*.apk 2>/dev/null | head -1)
           fi
-          if [ -n "$APK" ]; then
-            unzip -o "$APK" "classes*.dex" -d /tmp/dex_output/
-            echo "Extracted DEX files:"
-            ls -lh /tmp/dex_output/
-          else
-            echo "ERROR: No APK found!" && exit 1
+          if [ -z "$APK" ]; then
+            echo "ERROR: no APK found" && exit 1
           fi
+          unzip -o "$APK" "classes*.dex" -d dex_output/
+          ls -lh dex_output/
 
       - name: Upload classes.dex
         uses: actions/upload-artifact@v4
         with:
           name: Foper-classes-dex
-          path: /tmp/dex_output/classes*.dex
+          path: dex_output/classes*.dex
 
       - name: Upload Smali Injection Guide
         uses: actions/upload-artifact@v4

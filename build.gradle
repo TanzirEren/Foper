@@ -1,15 +1,4 @@
-// buildscript repos are fine here — they are for build plugins, not project deps
-buildscript {
-    repositories {
-        google()
-        mavenCentral()
-    }
-    dependencies {
-        classpath 'com.android.tools.build:gradle:8.1.4'
-    }
+// Plugin repositories are configured in settings.gradle > pluginManagement.
+plugins {
+    id 'com.android.application' version '8.1.4' apply false
 }
-
-// REMOVED: allprojects { repositories {} }
-// Reason: settings.gradle uses FAIL_ON_PROJECT_REPOS mode which forbids
-// adding repositories inside build.gradle. All dependency repos are declared
-// in settings.gradle > dependencyResolutionManagement > repositories instead.
