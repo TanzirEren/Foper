@@ -2,140 +2,204 @@ package com.foper.permission;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.content.Context;
+import android.app.Application;
 import android.content.DialogInterface;
-import android.content.SharedPreferences;
+import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Build;
-import androidx.core.app.ActivityCompat;
-import androidx.core.content.ContextCompat;
-import android.Manifest;
+import android.os.Bundle;
+import android.provider.Settings;
 
-public class FoperPermission {
+/**
+ * Foper - universal "Photos & Videos" permission gate.
+ *
+ * Pure Java, framework APIs only (no AndroidX), so it works inside any target app.
+ * Entry point for the smali hook:
+ *   invoke-static {p0}, Lcom/foper/permission/FoperPermission;->check(Landroid/app/Activity;)V
+ *
+ * Logic:
+ *  - Permission already granted  -> nothing is shown.
+ *  - Otherwise show a dialog with [Allow] and [Exit].
+ *      Allow -> system permission dialog. Granted -> done. Denied -> dialog again
+ *               (if permanently denied, the app settings page is opened).
+ *      Exit  -> app closes.
+ */
+public final class FoperPermission {
 
-    private static final String PREFS_NAME = "foper_prefs";
-    private static final String KEY_GRANTED = "photos_videos_granted";
-    private static final int REQUEST_CODE = 1001;
+    private static final int REQUEST_CODE = 7391;
+    private static Watcher sWatcher;
 
-    // Static permissions list for Photos & Videos
-    private static String[] getPermissions() {
-        if (Build.VERSION.SDK_INT >= 33) {
-            // Android 13+
-            return new String[]{
-                Manifest.permission.READ_MEDIA_IMAGES,
-                Manifest.permission.READ_MEDIA_VIDEO
-            };
-        } else {
-            // Android < 13
-            return new String[]{
-                Manifest.permission.READ_EXTERNAL_STORAGE,
-                Manifest.permission.WRITE_EXTERNAL_STORAGE
-            };
+    private FoperPermission() {}
+
+    /** Call this from the target activity's onCreate. */
+    public static void check(Activity activity) {
+        if (activity == null || Build.VERSION.SDK_INT < 23) {
+            return; // below Android 6 permissions are granted at install time
         }
+        if (isGranted(activity)) {
+            return;
+        }
+        if (sWatcher != null) {
+            sWatcher.detach();
+        }
+        sWatcher = new Watcher(activity);
+        sWatcher.attach();
+        sWatcher.showDialog();
     }
 
-    /**
-     * Check if Photos & Videos permissions are already granted
-     */
-    public static boolean isPermissionGranted(Context context) {
-        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        if (prefs.getBoolean(KEY_GRANTED, false)) {
-            return true;
+    private static String[] permissions() {
+        if (Build.VERSION.SDK_INT >= 34) {
+            return new String[] {
+                "android.permission.READ_MEDIA_IMAGES",
+                "android.permission.READ_MEDIA_VIDEO",
+                "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"
+            };
+        } else if (Build.VERSION.SDK_INT >= 33) {
+            return new String[] {
+                "android.permission.READ_MEDIA_IMAGES",
+                "android.permission.READ_MEDIA_VIDEO"
+            };
         }
-        // Double check at runtime
-        for (String perm : getPermissions()) {
-            if (ContextCompat.checkSelfPermission(context, perm) != PackageManager.PERMISSION_GRANTED) {
-                return false;
+        return new String[] { "android.permission.READ_EXTERNAL_STORAGE" };
+    }
+
+    private static boolean has(Activity a, String perm) {
+        return a.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    static boolean isGranted(Activity a) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (has(a, "android.permission.READ_MEDIA_IMAGES")
+                    && has(a, "android.permission.READ_MEDIA_VIDEO")) {
+                return true;
+            }
+            // Android 14+: user chose "Select photos and videos" (partial access)
+            return Build.VERSION.SDK_INT >= 34
+                    && has(a, "android.permission.READ_MEDIA_VISUAL_USER_SELECTED");
+        }
+        return has(a, "android.permission.READ_EXTERNAL_STORAGE");
+    }
+
+    private static boolean canAskAgain(Activity a) {
+        for (String p : permissions()) {
+            if (a.shouldShowRequestPermissionRationale(p)) {
+                return true;
             }
         }
         return false;
     }
 
-    /**
-     * Mark permission as permanently granted in prefs
-     */
-    private static void saveGranted(Context context) {
-        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        prefs.edit().putBoolean(KEY_GRANTED, true).apply();
-    }
+    /** Watches the target activity so we can re-check after the system dialog closes. */
+    private static final class Watcher implements Application.ActivityLifecycleCallbacks {
+        private final Activity target;
+        private AlertDialog dialog;
+        private boolean requested;
 
-    /**
-     * Main entry point - call this from your target activity's onCreate
-     * If permission already granted, does nothing.
-     * If not granted, shows the custom dialog.
-     */
-    public static void checkAndRequest(final Activity activity) {
-        if (isPermissionGranted(activity)) {
-            // Already granted - do nothing
-            return;
+        Watcher(Activity target) {
+            this.target = target;
         }
-        // Show custom dialog
-        showPermissionDialog(activity);
-    }
 
-    /**
-     * Show the custom permission dialog with Allow and Exit buttons
-     */
-    private static void showPermissionDialog(final Activity activity) {
-        AlertDialog.Builder builder = new AlertDialog.Builder(activity);
-        builder.setTitle("Photos & Videos Permission");
-        builder.setMessage("This app needs access to your Photos & Videos to work properly.\n\nPlease allow this permission to continue.");
-        builder.setCancelable(false);
+        void attach() {
+            target.getApplication().registerActivityLifecycleCallbacks(this);
+        }
 
-        // Allow button
-        builder.setPositiveButton("Allow", new DialogInterface.OnClickListener() {
-            @Override
-            public void onClick(DialogInterface dialog, int which) {
-                dialog.dismiss();
-                requestPermissions(activity);
+        void detach() {
+            try {
+                target.getApplication().unregisterActivityLifecycleCallbacks(this);
+            } catch (Throwable ignored) {
             }
-        });
-
-        // Exit button
-        builder.setNegativeButton("Exit", new DialogInterface.OnClickListener() {
-            @Override
-            public void onClick(DialogInterface dialog, int which) {
-                dialog.dismiss();
-                activity.finishAffinity();
-                System.exit(0);
+            dismiss();
+            if (sWatcher == this) {
+                sWatcher = null;
             }
-        });
+        }
 
-        AlertDialog dialog = builder.create();
-        dialog.show();
-    }
+        private void dismiss() {
+            try {
+                if (dialog != null && dialog.isShowing()) {
+                    dialog.dismiss();
+                }
+            } catch (Throwable ignored) {
+            }
+            dialog = null;
+        }
 
-    /**
-     * Request the actual system permissions
-     */
-    private static void requestPermissions(Activity activity) {
-        ActivityCompat.requestPermissions(activity, getPermissions(), REQUEST_CODE);
-    }
+        void showDialog() {
+            if (target.isFinishing() || (dialog != null && dialog.isShowing())) {
+                return;
+            }
+            try {
+                AlertDialog.Builder b = new AlertDialog.Builder(target);
+                b.setTitle("Photos & Videos Permission");
+                b.setMessage("This app needs access to your Photos & Videos to work properly.");
+                b.setCancelable(false);
+                b.setPositiveButton("Allow", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        d.dismiss();
+                        dialog = null;
+                        requested = true;
+                        target.requestPermissions(permissions(), REQUEST_CODE);
+                    }
+                });
+                b.setNegativeButton("Exit", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        d.dismiss();
+                        dialog = null;
+                        target.finishAffinity();
+                        System.exit(0);
+                    }
+                });
+                dialog = b.create();
+                dialog.show();
+            } catch (Throwable ignored) {
+                dialog = null;
+            }
+        }
 
-    /**
-     * Call this from your activity's onRequestPermissionsResult
-     */
-    public static void onRequestPermissionsResult(
-            Activity activity,
-            int requestCode,
-            String[] permissions,
-            int[] grantResults) {
-
-        if (requestCode == REQUEST_CODE) {
-            boolean allGranted = true;
-            for (int result : grantResults) {
-                if (result != PackageManager.PERMISSION_GRANTED) {
-                    allGranted = false;
-                    break;
+        @Override
+        public void onActivityResumed(Activity activity) {
+            if (activity != target) {
+                return;
+            }
+            if (isGranted(target)) {
+                detach(); // permission allowed -> never show the dialog again
+                return;
+            }
+            if (requested) {
+                requested = false;
+                if (!canAskAgain(target)) {
+                    // Permanently denied: the only way left is the app settings page
+                    openSettings();
+                    return;
                 }
             }
-            if (allGranted) {
-                saveGranted(activity);
-                // Permission granted - app continues
-            } else {
-                // Permission denied - show dialog again or exit
-                showPermissionDialog(activity);
+            showDialog();
+        }
+
+        private void openSettings() {
+            try {
+                Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                i.setData(Uri.fromParts("package", target.getPackageName(), null));
+                target.startActivity(i);
+            } catch (Throwable ignored) {
+                showDialog();
             }
         }
+
+        @Override
+        public void onActivityDestroyed(Activity activity) {
+            if (activity == target) {
+                detach();
+            }
+        }
+
+        @Override public void onActivityCreated(Activity a, Bundle s) {}
+        @Override public void onActivityStarted(Activity a) {}
+        @Override public void onActivityPaused(Activity a) {}
+        @Override public void onActivityStopped(Activity a) {}
+        @Override public void onActivitySaveInstanceState(Activity a, Bundle s) {}
     }
 }

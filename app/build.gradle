@@ -3,8 +3,8 @@ plugins {
 }
 
 android {
-    compileSdk 34
     namespace 'com.foper.permission'
+    compileSdk 34
 
     defaultConfig {
         applicationId "com.foper.permission"
@@ -16,6 +16,7 @@ android {
 
     buildTypes {
         release {
+            // Keep class/method names intact so smali can call FoperPermission.check()
             minifyEnabled false
             signingConfig signingConfigs.debug
         }
@@ -30,7 +31,5 @@ android {
     }
 }
 
-dependencies {
-    implementation 'androidx.core:core:1.12.0'
-    implementation 'androidx.appcompat:appcompat:1.6.1'
-}
+// Intentionally NO dependencies: pure Java + Android framework only.
+// This keeps the output to a single small classes.dex with no AndroidX.

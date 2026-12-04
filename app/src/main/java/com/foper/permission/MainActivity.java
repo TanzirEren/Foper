@@ -2,19 +2,18 @@ package com.foper.permission;
 
 import android.app.Activity;
 import android.os.Bundle;
+import android.widget.TextView;
 
+/** Demo launcher so the Foper APK itself can be installed and tested. */
 public class MainActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        // Check and request Photos & Videos permission
-        FoperPermission.checkAndRequest(this);
-    }
-
-    @Override
-    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        FoperPermission.onRequestPermissionsResult(this, requestCode, permissions, grantResults);
+        TextView tv = new TextView(this);
+        tv.setText("Foper test screen");
+        tv.setPadding(48, 96, 48, 48);
+        setContentView(tv);
+        FoperPermission.check(this);
     }
 }
