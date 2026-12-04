@@ -1,3 +1,4 @@
+// buildscript repos are fine here — they are for build plugins, not project deps
 buildscript {
     repositories {
         google()
@@ -8,9 +9,7 @@ buildscript {
     }
 }
 
-allprojects {
-    repositories {
-        google()
-        mavenCentral()
-    }
-}
+// REMOVED: allprojects { repositories {} }
+// Reason: settings.gradle uses FAIL_ON_PROJECT_REPOS mode which forbids
+// adding repositories inside build.gradle. All dependency repos are declared
+// in settings.gradle > dependencyResolutionManagement > repositories instead.
