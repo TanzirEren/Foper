@@ -15,39 +15,57 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      # FIX: upgraded from deprecated @v4 to @v5
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
+      # FIX: removed android-actions/setup-android@v3 entirely
+      # It fails with "Failed to find package 'tools'" on modern SDK repos.
+      # We set up the SDK manually using the pre-installed sdkmanager instead.
       - name: Accept Android SDK Licenses
-        run: yes | sdkmanager --licenses || true
-
-      - name: Install Android Build Tools and Platform
         run: |
-          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+          yes | sdkmanager --licenses || true
 
-      - name: Download Gradle Wrapper JAR
+      - name: Install required Android SDK packages
+        run: |
+          # FIX: do NOT install 'tools' — it was removed from modern SDK repos
+          # Install only what we actually need for the build
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+
+      - name: Download Gradle wrapper JAR
         run: |
           mkdir -p gradle/wrapper
-          curl -L "https://raw.githubusercontent.com/gradle/gradle/v8.3.0/gradle/wrapper/gradle-wrapper.jar" \
+          # Download gradle-wrapper.jar directly from Maven Central
+          curl -fsSL \
+            "https://repo1.maven.org/maven2/org/gradle/gradle-wrapper/8.3/gradle-wrapper-8.3.jar" \
             -o gradle/wrapper/gradle-wrapper.jar || \
-          wget -O gradle/wrapper/gradle-wrapper.jar \
-            "https://services.gradle.org/distributions/gradle-8.3-bin.zip" || true
-          # Use Gradle wrapper bootstrap
-          curl -L "https://services.gradle.org/distributions/gradle-8.3-bin.zip" -o /tmp/gradle.zip
-          unzip -q /tmp/gradle.zip -d /tmp/gradle_dist
-          GRADLE_HOME=$(ls -d /tmp/gradle_dist/gradle-*)
-          echo "GRADLE_HOME=$GRADLE_HOME" >> $GITHUB_ENV
-          echo "$GRADLE_HOME/bin" >> $GITHUB_PATH
+          # Fallback: extract from the binary zip
+          (curl -fsSL "https://services.gradle.org/distributions/gradle-8.3-bin.zip" \
+            -o /tmp/gradle-bin.zip && \
+            unzip -qj /tmp/gradle-bin.zip "gradle-8.3/lib/plugins/gradle-wrapper-*.jar" \
+              -d gradle/wrapper/ && \
+            mv gradle/wrapper/gradle-wrapper-*.jar gradle/wrapper/gradle-wrapper.jar) || \
+          echo "Warning: could not download wrapper jar, will use system gradle"
 
-      - name: Build Release APK with Gradle directly
+      - name: Make gradlew executable
+        run: chmod +x ./gradlew
+
+      - name: Build APK
         run: |
-          gradle assembleRelease assembleDebug
+          # Try gradlew first; fall back to system gradle if wrapper jar is missing
+          if [ -f gradle/wrapper/gradle-wrapper.jar ]; then
+            ./gradlew assembleRelease assembleDebug --no-daemon --stacktrace
+          else
+            # Install gradle from distribution zip already downloaded above
+            curl -fsSL "https://services.gradle.org/distributions/gradle-8.3-bin.zip" \
+              -o /tmp/gradle.zip
+            unzip -q /tmp/gradle.zip -d /tmp/gradle_dist
+            export PATH="$(ls -d /tmp/gradle_dist/gradle-*/bin):$PATH"
+            gradle assembleRelease assembleDebug --no-daemon --stacktrace
+          fi
 
       - name: Upload Release APK
         uses: actions/upload-artifact@v4
@@ -61,19 +79,21 @@ jobs:
           name: Foper-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
 
-      - name: Extract classes.dex
+      - name: Extract classes.dex from APK
         run: |
-          mkdir -p dex_output
-          cd app/build/outputs/apk/release/
-          APK=$(ls app-release*.apk 2>/dev/null | head -1)
+          mkdir -p /tmp/dex_output
+          # Try release first, then debug
+          APK=$(ls app/build/outputs/apk/release/app-release*.apk 2>/dev/null | head -1)
           if [ -z "$APK" ]; then
-            cd ../debug/
-            APK=$(ls app-debug.apk 2>/dev/null | head -1)
+            APK=$(ls app/build/outputs/apk/debug/app-debug.apk 2>/dev/null | head -1)
           fi
           if [ -n "$APK" ]; then
             unzip -o "$APK" "classes*.dex" -d /tmp/dex_output/
             echo "DEX files extracted:"
             ls -la /tmp/dex_output/
+          else
+            echo "No APK found!"
+            exit 1
           fi
 
       - name: Upload classes.dex
