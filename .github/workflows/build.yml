@@ -21,62 +21,54 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      # FIX: Ubuntu 26.04 runner has NO Android SDK pre-installed.
-      # We download cmdline-tools manually and set ANDROID_HOME ourselves.
-      - name: Install Android SDK cmdline-tools
+      # Ubuntu 26.04 runner has NO Android SDK pre-installed — set it up from scratch
+      - name: Install Android SDK
         run: |
           export ANDROID_HOME=$HOME/android-sdk
           mkdir -p $ANDROID_HOME/cmdline-tools
 
-          # Download latest cmdline-tools
+          # Download Android command-line tools
           curl -fsSL \
             "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" \
             -o /tmp/cmdline-tools.zip
 
           unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-tools-extract
 
-          # Google zips it as 'cmdline-tools/' — rename to 'latest' as SDK expects
+          # Must be placed at cmdline-tools/latest/
           mv /tmp/cmdline-tools-extract/cmdline-tools $ANDROID_HOME/cmdline-tools/latest
 
-          # Export for all subsequent steps
-          echo "ANDROID_HOME=$ANDROID_HOME" >> $GITHUB_ENV
-          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> $GITHUB_ENV
+          # Export SDK paths
+          echo "ANDROID_HOME=$ANDROID_HOME"            >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME"        >> $GITHUB_ENV
           echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> $GITHUB_PATH
-          echo "$ANDROID_HOME/platform-tools" >> $GITHUB_PATH
+          echo "$ANDROID_HOME/platform-tools"           >> $GITHUB_PATH
 
       - name: Accept Android SDK Licenses
-        run: |
-          yes | sdkmanager --licenses || true
+        run: yes | sdkmanager --licenses || true
 
       - name: Install Android SDK packages
-        run: |
-          sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools"
 
-      - name: Download Gradle wrapper JAR
+      # Install Gradle directly — avoids the broken gradle-wrapper.jar problem entirely.
+      # The gradlew script needs gradle-wrapper.jar which is NOT inside the -bin zip.
+      # Easiest fix: install Gradle via SDKMAN or just unzip and add to PATH.
+      - name: Install Gradle 8.3
         run: |
-          mkdir -p gradle/wrapper
-          curl -fsSL \
-            "https://services.gradle.org/distributions/gradle-8.3-bin.zip" \
-            -o /tmp/gradle-bin.zip
-          unzip -q /tmp/gradle-bin.zip -d /tmp/gradle_dist
-          GRADLE_BIN=$(ls -d /tmp/gradle_dist/gradle-*/bin)
-          GRADLE_LIB=$(ls -d /tmp/gradle_dist/gradle-*/lib)
-          # Extract gradle-wrapper.jar from the lib folder
-          find /tmp/gradle_dist -name "gradle-wrapper*.jar" | head -1 \
-            | xargs -I{} cp {} gradle/wrapper/gradle-wrapper.jar
-          # Also export gradle to PATH for fallback
-          echo "$GRADLE_BIN" >> $GITHUB_PATH
-
-      - name: Make gradlew executable
-        run: chmod +x ./gradlew
+          curl -fsSL "https://services.gradle.org/distributions/gradle-8.3-bin.zip" \
+            -o /tmp/gradle.zip
+          unzip -q /tmp/gradle.zip -d /tmp/gradle_install
+          GRADLE_HOME=$(ls -d /tmp/gradle_install/gradle-*)
+          echo "GRADLE_HOME=$GRADLE_HOME" >> $GITHUB_ENV
+          echo "$GRADLE_HOME/bin"         >> $GITHUB_PATH
+          # Verify
+          $GRADLE_HOME/bin/gradle --version
 
       - name: Build APK
         run: |
-          if [ -f gradle/wrapper/gradle-wrapper.jar ]; then
-            ./gradlew assembleRelease assembleDebug --no-daemon --stacktrace
-          else
-            gradle assembleRelease assembleDebug --no-daemon --stacktrace
-          fi
+          # Use system gradle directly — no gradlew / wrapper jar needed
+          gradle assembleRelease assembleDebug --no-daemon --stacktrace
+        env:
+          ANDROID_HOME: ${{ env.ANDROID_HOME }}
 
       - name: Upload Release APK
         uses: actions/upload-artifact@v4
@@ -99,10 +91,10 @@ jobs:
           fi
           if [ -n "$APK" ]; then
             unzip -o "$APK" "classes*.dex" -d /tmp/dex_output/
-            echo "DEX files extracted:"
-            ls -la /tmp/dex_output/
+            echo "Extracted DEX files:"
+            ls -lh /tmp/dex_output/
           else
-            echo "No APK found!" && exit 1
+            echo "ERROR: No APK found!" && exit 1
           fi
 
       - name: Upload classes.dex
